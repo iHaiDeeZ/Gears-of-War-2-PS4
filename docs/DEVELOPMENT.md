@@ -46,6 +46,27 @@ the [README](../README.md).
   reaches its draw command, never with memory export or a placeholder pipeline. `vulkan_repeat_draw_verify` (200,000):
   the first repeat draws of a session and 1 in 64 after that do the full work and compare; any difference logs
   `[repeat] ... differ` and turns the shortcut off for the session. `[cp2]` counts the shortcut's draws.
+- **Occlusion queries without waits** (`vulkan_occlusion_query_async`, read at start; the app turns it on with
+  `gow2_occlusion_culling`). D3D on the Xbox 360 (decompiled from this executable): BEGIN points
+  `RB_SAMPLE_COUNT_ADDR` at the report + 0x20 and writes `EVENT_WRITE_ZPD`; END writes 0xFFFFFEED into the report's
+  ZPass_A/ZPass_B (`MEM_WRITE`, then a `WAIT_REG_MEM` until both read so), then the event at the report; GetData is
+  "not done" while both hold the marker, else (END A + B) - (BEGIN A + B). Here BEGIN zeroes the BEGIN counts and
+  begins a host query in the open render pass; every render pass end pauses it and the guest's next render pass
+  begins another (none in the render target cache's transfer passes), so no render pass is broken for a query. The
+  submission's end copies the counts of every host query it used (`vkCmdCopyQueryPoolResults`, 32-bit, the GPU
+  waiting for each) into host-coherent memory whose slots read 0xFFFFFFFF until written; any thread
+  (`rex_gpu_occlusion_poll()`) writes the sums into the guest's reports in submission order, sets the slots back and
+  frees the queries, reset at the next submission's start. Each report has a generation moved on by every BEGIN and
+  END, and only an answer of the current one is written: an older answer landing on fresh markers would leave that
+  `WAIT_REG_MEM` waiting forever. A query with a draw left out (pipeline pending) answers 1000 ("visible"); after 8
+  ENDs the first draw outside a query ends the submission (`vulkan_occlusion_query_early_submit`), so the answers
+  come back before the game asks. `[occ]` counts them.
+- **Local players** (`local_users`, 1-4, the upstream SDK's name): the XAM layer had one profile, so users 1-3 read
+  "no such user" everywhere. Now the first N users have profiles of their own (`KernelState::user_profile(i)`: their
+  own XUID, name and title-settings folder), every XAM user call answers for each, the sign-in notification carries
+  their mask, and saves go under the asking user's XUID (`content_root/<xuid>/...`; it was always the first
+  profile's). With one local player every pad plays as user 0 (the input system's `SharedAssignment`); with more,
+  pad N is user N-1.
 - **Diagnostics**: `rex_gpu_last_frame_draws` (the app's automatic profile only counts seconds of busy gameplay),
   `[pipe]` lines (draws left out, frames held, the creation queue), `gpu_vertex_buffer_state_skip` (off: vertex
   buffers requested again in every frame).
@@ -93,6 +114,17 @@ The tools read the code generator's image dump (`REX_DUMP_IMAGE`, written by `co
   600-2,400 draws (World detail Medium now really drops objects); the game thread became the limit in fights, its
   profile flat (the biggest function 2.3 %, animation about 10 % together).
 - **v00.07**: the repeat-draw shortcut with its check; the package can carry the game (`GOW2_PKG_GAME=1`).
+- **v00.08**: occlusion culling. The PC port's patch 5 (xenia-canary's "AO Upscaling Fix") makes Unreal's
+  occlusion-test pass (sub_8272B1F8, called once a frame right after the depth pre-pass) return at once, so every
+  object was drawn every frame; that return got its own switch (patch id 10), the SDK answers the queries without
+  waits (above), and the engine's result fetch (sub_82807588, which spun on GetData with a flush) became native: one
+  GetData, a poll, another GetData, else "visible". The tests need the pre-pass's depth, so it's on with culling.
+  On the console: 32-45 fps at about 1,000-1,160 draws, but zero query events - culling never ran.
+- **v00.09**: the rest of the AO patch's occlusion switches: it also forces Unreal's `GIgnoreAllOcclusionQueries`
+  (0x83123CD0, the word the `TOGGLEOCCLUSION` console command flips) to TRUE at both its reads - the scene
+  renderer's gate that calls the test pass (0x8272FF54) and the view setup that marks every object not occluded
+  (0x8272E00C) - now under id 10 too. More controllers: local players in the SDK (above), *Split-screen players* in
+  the quick menu (two, the game's own limit).
 
 ## Reading a session
 

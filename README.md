@@ -59,13 +59,19 @@ console only.
 - Sound at 48 kHz, with the game's XMA audio decoded by FFmpeg.
 - **Achievements**: the quick menu lists them, a pop-up shows each unlock, and the game's own *Achievements* item
   opens that list. They're kept on the console.
+- **Any controller, or two players (v00.09):** every DualShock 4 that's on controls Marcus; with *Split-screen
+  players* at 2, a second player is signed in for the campaign's split-screen co-op, with saves and settings of their
+  own (not tested yet).
 
 **Made for the PS4's CPU**
 - **No shader hitches.** A new GPU pipeline is compiled on worker threads while the game goes on: a new effect can
   appear a few frames late the first time, but the game never stops for it. Compiled shaders are kept, so the next
   start has them at once.
-- **The 3D scene drawn once.** The original draws its scene with MSAA in tiles; here it's drawn once with FXAA, and
-  Unreal's depth pre-pass (a quarter of the draws in fights) is left out.
+- **The 3D scene drawn once.** The original draws its scene with MSAA in tiles; here it's drawn once, with FXAA.
+- **Occlusion culling (v00.08-v00.09):** what's hidden behind walls and cover isn't drawn. The PC port's ambient
+  occlusion fix had switched Unreal's occlusion tests off; here they run, and the GPU answers them without anything
+  waiting for it. The tests need Unreal's depth pre-pass, so it's on with them; with culling off, the pre-pass (a
+  quarter of the draws in fights) is left out. Not measured yet.
 - **Frame rate unlocked**, up to 60, with **v-sync** (no tearing) and the game's vblank following the TV's own.
 - **The repeat-draw shortcut (v00.07):** three in four draws in busy views only change their shader constants from
   the draw before, so the GPU layer reuses that draw's shaders, pipeline, viewport, samplers and texture sets. It
@@ -88,7 +94,8 @@ console only.
 | Hitches | none from shaders since v00.02 |
 | Picture | right; v-sync since v00.05, motion blur off by default since v00.06 |
 | Achievements | yes, in the quick menu |
-| Split-screen, online | not tested |
+| Split-screen co-op | built in v00.09 (two players, the game's own limit), not tested yet |
+| Online | not tested |
 | Base PS4 | not tested (expect about a quarter slower where the CPU is the limit) |
 | Tested on | a PS4 Pro on firmware 14.00 with GoldHEN |
 
@@ -137,20 +144,20 @@ aren't tested.
    ```bash
    scripts/build-gow2.sh host
    scripts/build-gow2.sh codegen
-   GOW2_VERSION=00.07 scripts/build-gow2.sh app
-   GOW2_VERSION=00.07 GOW2_PKG_GAME=1 scripts/build-gow2.sh pkg
+   GOW2_VERSION=00.09 scripts/build-gow2.sh app
+   GOW2_VERSION=00.09 GOW2_PKG_GAME=1 scripts/build-gow2.sh pkg
    ```
 
    `host` builds the code generator (once), `codegen` writes the game's C++ from your `default.xex` (and applies the
    PC port's fixes and the speed passes), `app` compiles the eboot (about 1.5 GB of RAM per compile job) and `pkg`
-   makes **`out/GOW2-v00.07-full.pkg`** (title ID `GEAR00002`, about 6.4 GiB with your game inside).
+   makes **`out/GOW2-v00.09-full.pkg`** (title ID `GEAR00002`, about 6.4 GiB with your game inside).
 
-   Without `GOW2_PKG_GAME=1` you get `out/GOW2-v00.07.pkg` (about 120 MB, the app alone), and the app reads the game
+   Without `GOW2_PKG_GAME=1` you get `out/GOW2-v00.09.pkg` (about 120 MB, the app alone), and the app reads the game
    from `/data/GOW2/game`: upload it there once from Windows with `py scripts/upload-game.py --host <your PS4's IP>`.
    That's quicker for trying new versions.
 
 5. Copy the package to the console (FTP to `/data/pkg`) and install it with GoldHEN's **Package Installer**. From
-   Windows' Git Bash, `scripts/upload-full.sh out/GOW2-v00.07-full.pkg <your PS4's IP>` sends a package of 4 GiB or
+   Windows' Git Bash, `scripts/upload-full.sh out/GOW2-v00.09-full.pkg <your PS4's IP>` sends a package of 4 GiB or
    more and checks it arrived whole.
 
 > **Tip:** the package's icon and background are original art (`scripts/make-icon.py`). To use your own, put a
@@ -174,6 +181,11 @@ aren't tested.
 | D-pad | D-pad |
 | **L3 + R3** | Open or close the quick menu |
 
+Every DualShock 4 that's on controls player 1. With **Split-screen players** at 2 in the quick menu, the second
+controller to connect is player 2 (Dom, in *Co-op Campaign > Split-screen Campaign*). Each controller needs its own
+PS4 user: pick one, or a guest, when the PS4 asks who's using the new controller. Press OPTIONS on the first
+controller at the title screen: the controller that starts the game is the main player, as on the Xbox 360.
+
 ## The quick menu
 
 **L3 + R3** together while playing (again, or **Circle**, to close it). A panel slides in from the left. **L1 / R1**
@@ -186,7 +198,8 @@ behind the menu, with your pad held back from it: pause with **OPTIONS** first.
 | GAME | Anti-aliasing | **FXAA** (the scene drawn once), Off, Original MSAA (in tiles, far slower; next start) |
 | | Frame rate | 30 fps (original), **Unlocked** (up to 60) |
 | | V-sync | **On** (no tearing), Off (tearing) |
-| | Depth pre-pass | **Off** (faster, the same picture), On (the original; next start) |
+| | Split-screen players | **1** (every controller plays Marcus), 2 (split-screen co-op; next start) |
+| | Depth pre-pass | **Off** (faster, the same picture), On (the original; next start); occlusion culling keeps it on |
 | | World detail | **High** (original), Medium, Low: fewer decorative objects and decals, for what loads after the change |
 | | Character detail | **Full** (original), Reduced, Low: simpler character models and fewer animated bones |
 | | Effects detail | **Full** (original), Reduced, Low: simpler particle effects |
@@ -194,7 +207,7 @@ behind the menu, with your pad held back from it: pause with **OPTIONS** first.
 | | Motion blur | On (original), **Off** (sharper) |
 | | Native game functions | **On** (faster), Off (the recompiled code, to compare) |
 | | Texture streaming fix, 16x anisotropic filtering, Ambient occlusion fix, Depth of field fix | **On**, Off (next start) |
-| | Occlusion queries | **Fixed** (every object reported visible), GPU queries (slow; next start) |
+| | Occlusion culling | **On** (what's hidden behind walls isn't drawn; the pre-pass on with it), Off (everything drawn; next start) |
 | | New shaders | **Draw when ready** (no hitches), Wait for them (next start) |
 | | Frame pacing | **Flip when ready**, Wait for the 60 Hz tick |
 | | GPU shortcuts | **On**, Off: to check whether a picture problem comes from them |
@@ -240,7 +253,7 @@ Two things set the frame rate. In fights the game's own logic (AI, animation) ru
 PowerPC code. In views with many objects, the Xbox 360's GPU commands are translated for Vulkan on one CPU core, one
 draw at a time, so the frame rate follows the number of draws. What helps: on a PS4 Pro, **Boost Mode** (Settings >
 System: a 2.13 GHz CPU instead of 1.6); *World detail* Medium or Low and *Character detail* Reduced in the quick menu;
-and keeping the *Depth pre-pass* off.
+and *Occlusion culling* on (the default), which leaves out what's hidden behind walls.
 
 **With an unlocked frame rate the motion isn't smooth.**
 With v-sync, a frame stays on screen for one or two refreshes of the TV, so 40-50 fps alternates between the two.

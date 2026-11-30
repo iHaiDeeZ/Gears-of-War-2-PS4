@@ -133,7 +133,7 @@ index 0000000..ecf23e4
 +endif()
 diff --git a/ps4/gow2_ps4.cpp b/ps4/gow2_ps4.cpp
 new file mode 100644
-index 0000000..9f5d157
+index 0000000..e4199bb
 --- /dev/null
 +++ b/ps4/gow2_ps4.cpp
 @@ -0,0 +1,392 @@
@@ -191,11 +191,7 @@ index 0000000..9f5d157
 +REXCVAR_DEFINE_STRING(gow2_game, "", "Gow2",
 +                      "Game folder (the extracted disc: default.xex, GearGame/ ...). Empty: game/ in the package, "
 +                      "then /data/GOW2/game");
-+// The PC port's Android build turns them off too ("each occlusion query ends the render pass twice; off cut GPU work
-+// 6-12 % with no visible change"); on the PS4 the SDK's Vulkan command processor also waits for the GPU at each one.
-+REXCVAR_DEFINE_BOOL(gow2_occlusion_queries, false, "Gow2",
-+                    "GPU occlusion queries answered by the GPU (the command processor waits for it at each one). "
-+                    "false: every query reports its object visible");
++REXCVAR_DECLARE(bool, gow2_occlusion_culling);  // gow2_ps4_game.cpp (v00.08)
 +// The 3D scene's anti-aliasing. The original draws the scene with MSAA in predicated tiles (the D3D runtime replays
 +// the scene once per EDRAM tile; the SDK reports whole-screen extents, so every scene draw would be translated once
 +// per tile: the V8 port's v00.09 finding). xenia-canary's "Black Shading Fix" (GUseTilingMode = FALSE, the PC port's
@@ -463,9 +459,12 @@ index 0000000..9f5d157
 +  // Textures whose fetch constants Xenia calls invalid (type bits 00) are real ones in the 360 games seen so far
 +  // (MP3 v00.08's black world); Xenia binds them with this.
 +  SetDefault("gpu_allow_invalid_fetch_constants", "true");
-+  // Occlusion queries: the SDK's Vulkan command processor ends its submission and waits for the GPU at each one
-+  // (MP3 v00.04: the command processor and the GPU took turns). Off unless gow2_occlusion_queries.
-+  rex::cvar::SetFlagByName("occlusion_query_enable", REXCVAR_GET(gow2_occlusion_queries) ? "true" : "false");
++  // Occlusion queries (v00.08): with gow2_occlusion_culling, answered from the GPU's counts once it has done them,
++  // nothing waiting (the SDK's own mode ended its submission and waited for the GPU at each query: MP3 v00.04's
++  // command processor and GPU taking turns); without it the game asks none (the occlusion-test pass is skipped).
++  const bool occlusion = REXCVAR_GET(gow2_occlusion_culling);
++  rex::cvar::SetFlagByName("occlusion_query_enable", occlusion ? "true" : "false");
++  rex::cvar::SetFlagByName("vulkan_occlusion_query_async", occlusion ? "true" : "false");
 +  // FXAA with gow2_antialiasing 0 (the SDK reads swap_post_effect as the graphics system starts; the quick menu
 +  // changes it live through rex_gpu_set_swap_post_effect).
 +  rex::cvar::SetFlagByName("swap_post_effect", REXCVAR_GET(gow2_antialiasing) == 0 ? "fxaa" : "none");
@@ -515,7 +514,8 @@ index 0000000..9f5d157
 +              REXCVAR_GET(gow2_antialiasing) == 2   ? "the original MSAA (predicated tiles: every draw per tile)"
 +              : REXCVAR_GET(gow2_antialiasing) == 1 ? "none (the scene in one pass)"
 +                                                    : "FXAA (the scene in one pass)",
-+              REXCVAR_GET(gow2_occlusion_queries) ? "on (waits for the GPU)" : "off (reported visible)");
++              REXCVAR_GET(gow2_occlusion_culling) ? "on (occlusion culling: GPU answers, no waits)"
++                                                  : "off (the occlusion-test pass skipped, everything drawn)");
 +  rex::kernel::xboxkrnl::SetGuestSwapHook(&OnGuestSwap);
 +  ApplyVsync();  // before the first frame (the logos tore too)
 +  StartFreezeReport();
@@ -819,10 +819,10 @@ index 0000000..09312af
 +};
 diff --git a/ps4/gow2_ps4_game.cpp b/ps4/gow2_ps4_game.cpp
 new file mode 100644
-index 0000000..d9380df
+index 0000000..908960c
 --- /dev/null
 +++ b/ps4/gow2_ps4_game.cpp
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,181 @@
 +// gow2-ps4 - the game's own code: xenia-canary's game patches for this executable as settings.
 +//
 +// The PC port's tools/patch_game_patches.py (gears-of-war-2-pc-port, BSD-3-Clause; adapted there from
@@ -836,16 +836,21 @@ index 0000000..d9380df
 +//   id 2  Texture Streaming Fix  0x8280D534 (pool size 196) and 0x8280DDC8 (RHIGetTextureMemoryStats returns 0)
 +//   id 3  16x anisotropic filtering, 0x8280E7FC
 +//   id 4  Frame rate unlock      0x824A2E94 (the frame limiter's load skipped) and 0x8298CFB0 (present interval 1)
-+//   id 5  AO upscaling fix       0x8272E00C, 0x8272FF54, 0x8272B1F8, 0x8252D608
++//   id 5  AO upscaling fix       0x8252D608 (its occlusion parts are id 10)
 +//   id 6  DoF upscaling fix      0x827296BC, 0x82729700
 +//   id 7  Widescreen width (0 = the game's own 16:9), with 0x82634F44 and five more FOV sites
 +//   id 8  The back buffer height the game builds its surfaces with (0x82806B10 li r11,720: always replaced)
 +//   id 9  The height the widescreen aspect is taken from
++//   id 10 Occlusion culling off (part of patch 5 in xenia-canary and the PC port; v00.08/09: its own id, off while
++//         gow2_occlusion_culling is on): 0x8272B1F8 (the occlusion-test pass returns), 0x8272E00C and 0x8272FF54
++//         (GIgnoreAllOcclusionQueries, 0x83123CD0, read as TRUE: the view setup marks every object not occluded
++//         and the scene renderer never calls the test pass)
 +
 +#include "gow2_pch.h"
 +#include "gow2_init.h"
 +
 +#include <cstdint>
++#include <cstring>
 +
 +#include <rex/cvar.h>
 +#include <rex/logging.h>
@@ -873,9 +878,31 @@ index 0000000..d9380df
 +REXCVAR_DEFINE_BOOL(gow2_ao_upscaling_fix, true, "Gow2",
 +                    "Ambient occlusion fix (xenia-canary's AO Upscaling Fix): the AO working size from the back "
 +                    "buffer, AO flags forced, one AO occluder helper off. Restart");
++// v00.08: Unreal's occlusion culling. The PC port's patch 5 (xenia-canary's "AO Upscaling Fix") turns it off three
++// ways: sub_8272B1F8 - the occlusion-test pass, called once a frame from the scene renderer right after the depth
++// pre-pass - returns at once, and both renderer reads of GIgnoreAllOcclusionQueries (0x83123CD0, the TOGGLEOCCLUSION
++// console command's flag) read TRUE: the scene renderer never calls the pass (v00.08's log: 0 query events, the
++// pass's return alone was not enough) and the view setup marks every object not occluded. So every object was
++// drawn every frame, hidden or not; its fourth part (sub_82807588 answering "visible" without asking the GPU) the
++// PC port could not carry. On: the pass runs (its own patch id 10 now), the SDK answers
++// its queries from the GPU's counts without waiting (vulkan_occlusion_query_async), and the result fetch below never
++// spins; objects behind walls are left out of the next frames' passes. The tests need the depth pre-pass's depth,
++// so it is on with this.
++REXCVAR_DEFINE_BOOL(gow2_occlusion_culling, true, "Gow2",
++                    "Unreal's occlusion culling: objects hidden behind others are not drawn (the occlusion-test "
++                    "pass on, answered by the GPU without waits; the depth pre-pass on with it). false: every "
++                    "object drawn, no pre-pass unless gow2_depth_prepass. Restart");
 +REXCVAR_DEFINE_BOOL(gow2_dof_upscaling_fix, true, "Gow2",
 +                    "Depth of field fix (xenia-canary's DoF Upscaling Fix): no gaussian blur factor in the DoF "
 +                    "sampling, less blur ghosting. Restart");
++
++namespace {
++// Read once (restart): the pass, the pre-pass and the SDK's query mode go together.
++bool OcclusionCullingOn() {
++  static const bool on = REXCVAR_GET(gow2_occlusion_culling);
++  return on;
++}
++}  // namespace
 +
 +extern "C" int Gow2GamePatch(int id) {
 +  switch (id) {
@@ -888,6 +915,7 @@ index 0000000..d9380df
 +    case 7: return 0;    // the game's own 16:9 picture (the PS4 output is 1280x720 or scaled from it)
 +    case 8: return 720;  // the back buffer height (the original li r11,720)
 +    case 9: return 720;
++    case 10: return REXCVAR_GET(gow2_ao_upscaling_fix) && !OcclusionCullingOn();  // the occlusion-test pass skipped
 +    default: return 0;
 +  }
 +}
@@ -916,8 +944,11 @@ index 0000000..d9380df
 +namespace {
 +bool DepthPrepassOn() {
 +  static const bool on = [] {
-+    const bool v = REXCVAR_GET(gow2_depth_prepass);
-+    REXLOG_INFO("[gpu] Unreal's depth pre-pass: {}", v ? "on (the original)" : "left out (the colour pass writes depth)");
++    const bool v = REXCVAR_GET(gow2_depth_prepass) || OcclusionCullingOn();
++    REXLOG_INFO("[gpu] Unreal's depth pre-pass: {}",
++                !v                          ? "left out (the colour pass writes depth)"
++                : REXCVAR_GET(gow2_depth_prepass) ? "on (the original)"
++                                                  : "on (the occlusion tests need its depth)");
 +    return v;
 +  }();
 +  return on;
@@ -938,12 +969,47 @@ index 0000000..d9380df
 +  }
 +  __imp__sub_826FD1F0(ctx, base);
 +}
++
++// ============================================================================
++// Occlusion results (v00.08, gow2_occlusion_culling)
++// ============================================================================
++// sub_82807588 is the RHI's occlusion result fetch (RHIGetOcclusionQueryResult; r3 = the D3D query, r4 = the DWORD
++// for the visible sample count; always returns TRUE): GetData (sub_829783A8: query, data, size 4, flags) once without
++// a flush, and while that is S_FALSE (1, "not done") again with D3DGETDATA_FLUSH in a spin, timed into a stall
++// counter. The SDK answers a query once the GPU has done it, never at once, so the spin would wait for the GPU each
++// time. Here: GetData once; when not done, the SDK writes whatever answers have come back (rex_gpu_occlusion_poll)
++// and GetData is asked again; still not done, the object counts as visible (1000 samples, the SDK's fixed answer) -
++// it is drawn this frame and tested again.
++extern "C" bool rex_gpu_occlusion_poll(void);
++extern "C" void rex_gpu_occlusion_count_unanswered(void);
++
++REX_EXTERN(sub_82807588) {  // RHIGetOcclusionQueryResult(query, &samples) -> TRUE
++  if (!OcclusionCullingOn()) {
++    __imp__sub_82807588(ctx, base);
++    return;
++  }
++  const uint32_t query = ctx.r3.u32, samples = ctx.r4.u32;
++  auto get_data = [&] {
++    ctx.r3.u64 = query;
++    ctx.r4.u64 = samples;
++    ctx.r5.u64 = 4;
++    ctx.r6.u64 = 0;
++    sub_829783A8(ctx, base);
++    return ctx.r3.u32 == 0;  // S_OK
++  };
++  if (!get_data() && !(rex_gpu_occlusion_poll() && get_data())) {
++    const uint32_t visible = __builtin_bswap32(1000u);
++    std::memcpy(REX_RAW_ADDR(samples), &visible, 4);
++    rex_gpu_occlusion_count_unanswered();
++  }
++  ctx.r3.u64 = 1;
++}
 diff --git a/ps4/gow2_ps4_menu.cpp b/ps4/gow2_ps4_menu.cpp
 new file mode 100644
-index 0000000..abfa603
+index 0000000..152e16f
 --- /dev/null
 +++ b/ps4/gow2_ps4_menu.cpp
-@@ -0,0 +1,1474 @@
+@@ -0,0 +1,1492 @@
 +// gow2-ps4 - the L3+R3 quick menu and the frame counter (v00.05): settings to toggle while playing, a frame counter
 +// and so on.
 +//
@@ -1435,6 +1501,21 @@ index 0000000..abfa603
 +            "the camera moves (the SDK's default, and v00.01-v00.04's).";
 +        rows.push_back(std::move(vsync));
 +
++        // v00.09: local_users (the SDK's kernel option, the PC port's "Split-screen players"), read at start.
++        Row players;
++        players.kind = Row::Kind::kChoice;
++        players.label = "Split-screen players";
++        players.options = {"1  (every controller plays)", "2  (split-screen co-op)"};
++        players.get = [] { return rex::cvar::Query<int32_t>("local_users") >= 2 ? 1 : 0; };
++        players.set = [](int v) { SetCvar("local_users", v ? "2" : "1"); };
++        players.restart = true;
++        players.help =
++            "1: any DUALSHOCK 4 controls Marcus, and two can share him. 2: a second player is signed in - the "
++            "second controller to connect plays Dom in the campaign's split-screen co-op (Co-op Campaign > "
++            "Split-screen Campaign; two players is the game's own limit). Each controller needs its own PS4 user: sign one "
++            "in when the PS4 asks who is using the new controller.";
++        rows.push_back(std::move(players));
++
 +        // v00.03: gow2_depth_prepass (gow2_ps4_game.cpp), read at start.
 +        Row prepass;
 +        prepass.kind = Row::Kind::kChoice;
@@ -1446,7 +1527,8 @@ index 0000000..abfa603
 +        prepass.help =
 +            "Before drawing the picture, the game draws every solid object once more into the depth buffer only. "
 +            "That saved pixel work on the Xbox 360, but each of those draws costs the PS4's CPU as much as a real "
-+            "one: a quarter of the draws in busy fights. Off leaves it out; the picture is the same.";
++            "one: a quarter of the draws in busy fights. Off leaves it out; the picture is the same. Occlusion "
++            "culling (below) keeps it on: its tests need that depth.";
 +        rows.push_back(std::move(prepass));
 +
 +        // v00.03: the engine's own SystemSettings (gow2_ps4.cpp writes them into GSystemSettings).
@@ -1532,16 +1614,18 @@ index 0000000..abfa603
 +        rows.push_back(PatchSwitch("Depth of field fix", "gow2_dof_upscaling_fix",
 +                                   "xenia-canary's DoF Upscaling Fix: less ghosting in the depth of field blur."));
 +
++        // v00.08: gow2_occlusion_culling (gow2_ps4_game.cpp), read at start.
 +        Row occlusion;
 +        occlusion.kind = Row::Kind::kChoice;
-+        occlusion.label = "Occlusion queries";
-+        occlusion.options = {"Fixed  (fast)", "GPU queries  (slow)"};
-+        occlusion.get = [] { return rex::cvar::Query<bool>("gow2_occlusion_queries") ? 1 : 0; };
-+        occlusion.set = [](int v) { SetCvar("gow2_occlusion_queries", v ? "true" : "false"); };
++        occlusion.label = "Occlusion culling";
++        occlusion.options = {"On  (faster)", "Off  (draw everything)"};
++        occlusion.get = [] { return rex::cvar::Query<bool>("gow2_occlusion_culling") ? 0 : 1; };
++        occlusion.set = [](int v) { SetCvar("gow2_occlusion_culling", v ? "false" : "true"); };
 +        occlusion.restart = true;
 +        occlusion.help =
-+            "The game can ask the GPU whether objects are hidden. Answering for real waits for the whole GPU at "
-+            "every question; Fixed answers \"visible\" at once.";
++            "Objects hidden behind walls and cover are not drawn: the game tests them on the GPU, which answers "
++            "without making anything wait. Turns the depth pre-pass on (the tests need its depth). An object "
++            "coming into view can appear a frame late.";
 +        rows.push_back(std::move(occlusion));
 +
 +        // v00.02: the SDK's vulkan_pipeline_skip_pending (vulkan/pipeline_cache.cpp), read at start.
@@ -11085,3 +11169,39 @@ index 0000000..30be816
 +    files += 1
 +    sites += n
 +print(f"ps4_unfused_fma: {sites} std::fma calls as REX_FMA in {files} files")
+diff --git a/tools/patch_game_patches.py b/tools/patch_game_patches.py
+index 07afeaa..090ac32 100644
+--- a/tools/patch_game_patches.py
++++ b/tools/patch_game_patches.py
+@@ -27,7 +27,13 @@ patch is a cvar and can be A/B'd without a rebuild:
+   id 5 AO Upscaling Fix     82806B10 li r11,720       -> selected back buffer height
+                             8272E00C lwz r10,15568(r17) -> li r10,1
+                             8272FF54 lwz r11,15568(r11) -> li r11,1
+-                            8272B1F8 mflr r12 (function entry) -> blr (early return)
++                             (0x83123CD0 = Unreal's GIgnoreAllOcclusionQueries, the flag the
++                             TOGGLEOCCLUSION console command flips in sub_82529CC0: read as TRUE in
++                             the view setup sub_8272DF48 and the scene renderer's occlusion gate;
++                             gow2-ps4 (v00.09): both under id 10 with the 8272B1F8 return)
++                            8272B1F8 mflr r12 (function entry) -> blr (early return): the
++                             occlusion-test pass; gow2-ps4 (v00.08): its own id 10, so the PS4 port
++                             can run the pass with real occlusion answers (Gow2GamePatch(10))
+                             8252D608 beq cr6,0x8252d69c -> b 0x8252d69c (unconditional when on)
+                              (GameFixes/gow2_ao_upscaling_fix=true)
+   id 6 DoF Upscaling Fix    827296BC fsel f2,f4,f31,f28 -> fsubs f1,f1,f1 (f1=0)
+@@ -145,13 +151,13 @@ SITES = [
+      "if (ctx.cr6.lt || Gow2GamePatch(7)) goto loc_82806B40;", 7),
+     (0x8272E00C, 0x8272DF48, "lwz r10,15568(r17)",
+      ["ctx.r10.u64 = REX_LOAD_U32(ctx.r17.u32 + 15568);"],
+-     "ctx.r10.u64 = Gow2GamePatch(5) ? 1 : REX_LOAD_U32(ctx.r17.u32 + 15568);", 5),
++     "ctx.r10.u64 = Gow2GamePatch(10) ? 1 : REX_LOAD_U32(ctx.r17.u32 + 15568);", 10),
+     (0x8272FF54, 0x8272FD20, "lwz r11,15568(r11)",
+      ["ctx.r11.u64 = REX_LOAD_U32(ctx.r11.u32 + 15568);"],
+-     "ctx.r11.u64 = Gow2GamePatch(5) ? 1 : REX_LOAD_U32(ctx.r11.u32 + 15568);", 5),
++     "ctx.r11.u64 = Gow2GamePatch(10) ? 1 : REX_LOAD_U32(ctx.r11.u32 + 15568);", 10),
+     (0x8272B1F8, 0x8272B1F8, "mflr r12",
+      ["ctx.r12.u64 = ctx.lr;"],
+-     "if (Gow2GamePatch(5)) { return; } ctx.r12.u64 = ctx.lr;", 5),
++     "if (Gow2GamePatch(10)) { return; } ctx.r12.u64 = ctx.lr;", 10),
+     (0x8252D608, 0x8252D1B8, "beq cr6,0x8252d69c",
+      ["if (ctx.cr6.eq) goto loc_8252D69C;"],
+      "if (Gow2GamePatch(5) || ctx.cr6.eq) goto loc_8252D69C;", 5),
