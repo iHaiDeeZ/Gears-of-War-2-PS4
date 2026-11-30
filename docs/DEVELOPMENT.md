@@ -119,7 +119,7 @@ The tools read the code generator's image dump (`REX_DUMP_IMAGE`, written by `co
   object was drawn every frame; that return got its own switch (patch id 10), the SDK answers the queries without
   waits (above), and the engine's result fetch (sub_82807588, which spun on GetData with a flush) became native: one
   GetData, a poll, another GetData, else "visible". The tests need the pre-pass's depth, so it's on with culling.
-  On the console: 32-45 fps at about 1,000-1,160 draws, but zero query events - culling never ran.
+  On the console: 32-45 fps at 780-1,160 draws a frame, but zero query events - culling never ran.
 - **v00.09**: the rest of the AO patch's occlusion switches: it also forces Unreal's `GIgnoreAllOcclusionQueries`
   (0x83123CD0, the word the `TOGGLEOCCLUSION` console command flips) to TRUE at both its reads - the scene
   renderer's gate that calls the test pass (0x8272FF54) and the view setup that marks every object not occluded
